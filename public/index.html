@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Weave &mdash; Local-First Knowledge Graph</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="mark">W</span><span class="name">weave</span>
+        <div class="tagline">local-first knowledge graph</div>
+      </div>
+
+      <div class="section">
+        <label class="section-label">Search</label>
+        <div class="search-wrap">
+          <input type="text" id="search" placeholder="Search notes&hellip;" autocomplete="off" />
+          <button id="search-clear" class="icon-btn" title="Clear">&times;</button>
+        </div>
+        <div id="search-results" class="results"></div>
+      </div>
+
+      <div class="section">
+        <label class="section-label">All notes</label>
+        <div class="toolbar">
+          <button id="new-note" class="btn">+ New note</button>
+        </div>
+        <div id="notes-list" class="notes-list"></div>
+      </div>
+
+      <div class="section footer">
+        <div class="muted small">Data: <span id="data-path">data/notes.json</span></div>
+        <div class="actions">
+          <button id="btn-export" class="btn ghost">Export JSON</button>
+          <input type="file" id="file-import" accept=".json" hidden />
+          <button id="btn-import" class="btn ghost">Import JSON</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="header">
+        <div class="breadcrumbs" id="breadcrumbs">Knowledge graph</div>
+      </header>
+
+      <div class="panes">
+        <!-- Editor -->
+        <section class="pane editor-pane">
+          <div class="pane-header">
+            <h1 id="note-title" class="note-title">Untitled</h1>
+            <div class="pane-actions">
+              <button id="btn-delete-note" class="btn danger ghost">Delete</button>
+              <button id="btn-save-note" class="btn">Save</button>
+            </div>
+          </div>
+          <div class="meta" id="note-meta"></div>
+          <textarea id="note-content" placeholder="Start typing&hellip; Use [[Title]] to link to another note." spellcheck="false"></textarea>
+          <div class="links-panel">
+            <div class="links-panel-header">
+              <span class="links-title">Connections</span>
+              <button id="btn-add-link" class="btn ghost small">+ Link</button>
+            </div>
+            <div id="outgoing-links" class="link-list"></div>
+            <div id="incoming-links" class="link-list"></div>
+          </div>
+        </section>
+
+        <!-- Graph -->
+        <section class="pane graph-pane">
+          <div class="pane-header">
+            <h2 class="pane-title">Graph</h2>
+            <div class="pane-actions">
+              <button id="btn-layout" class="btn ghost small">Relayout</button>
+            </div>
+          </div>
+          <div id="graph-wrap" class="graph-wrap">
+            <canvas id="graph" width="700" height="500"></canvas>
+            <div id="graph-empty" class="graph-empty">
+              <p>No notes yet.</p>
+              <p class="small muted">Create your first note to begin weaving.</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <template id="note-item-tpl">
+    <div class="note-item" data-id="">
+      <div class="note-item-title"></div>
+      <div class="note-item-preview"></div>
+    </div>
+  </template>
+
+  <script src="graph.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

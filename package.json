@@ -1,0 +1,16 @@
+{
+  "name": "weave",
+  "version": "1.0.0",
+  "description": "A local-first personal knowledge graph. Capture notes, link them into a network, visualize connections, and own your data.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^5.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
