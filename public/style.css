@@ -281,6 +281,15 @@ textarea::placeholder { color: #535c6c; }
 .link-row:hover { background: var(--panel-2); border-color: var(--border); }
 .link-row .dir { font-size: 11px; color: var(--muted); }
 
+/* ---------- Graph controls ---------- */
+.graph-search-wrap { position: relative; margin-right: 8px; }
+#graph-search { width: 150px; padding: 6px 10px; font-size: 12px; }
+#graph-search-clear {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 4px;
+}
+#graph-search-clear:hover { background: var(--panel-2); }
+
 /* ---------- Graph ---------- */
 .graph-wrap { flex: 1; position: relative; overflow: hidden; background: #0c0e14; }
 .graph-empty {

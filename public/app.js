@@ -28,6 +28,10 @@
     btnPinned: document.getElementById('btn-pinned'),
     noteTags: document.getElementById('note-tags'),
     btnAddTag: document.getElementById('btn-add-tag'),
+    graphSearch: document.getElementById('graph-search'),
+    graphSearchClear: document.getElementById('graph-search-clear'),
+    btnZoomFit: document.getElementById('btn-zoom-fit'),
+    btnLayout: document.getElementById('btn-layout'),
   };
 
   let notes = [];
@@ -35,6 +39,8 @@
   let currentId = null;
   let activeTag = null;
   let showPinnedOnly = false;
+  let graphTagFilter = null;
+  let graphEdges = [];
 
   // Autosave state
   let saveTimer = null;
@@ -136,7 +142,9 @@
     renderNotesList();
     renderSearch();
     try {
-      window.graph.setData(await get('/graph'));
+      const graphData = await get('/graph');
+      graphEdges = graphData.edges || [];
+      window.graph.setData(graphData);
     } catch (e) {
       console.error(e);
     }
@@ -166,9 +174,15 @@
       item.classList.toggle('active', activeTag === t.tag);
       item.addEventListener('click', () => {
         activeTag = activeTag === t.tag ? null : t.tag;
+        graphTagFilter = activeTag;
         renderTags();
         renderNotesList();
         els.btnClearTag.style.display = activeTag ? 'inline-block' : 'none';
+        if (activeTag) {
+          window.graph.setTagFilter(activeTag);
+        } else {
+          window.graph.clearTagFilter();
+        }
       });
       list.appendChild(item);
     }
@@ -343,7 +357,9 @@
       const updated = await get(`/notes/${currentId}`);
       renderTagsEditor(updated.tags || []);
       renderNotesList();
-      window.graph.setData(await get('/graph'));
+      const gd = await get('/graph');
+      graphEdges = gd.edges || [];
+      window.graph.setData(gd);
     } catch (e) {
       setFailedState(e.message);
       console.error(e);
@@ -361,7 +377,9 @@
       const updated = await get(`/notes/${currentId}`);
       renderTagsEditor(updated.tags || []);
       renderNotesList();
-      window.graph.setData(await get('/graph'));
+      const gd = await get('/graph');
+      graphEdges = gd.edges || [];
+      window.graph.setData(gd);
     } catch (e) {
       setFailedState(e.message);
       console.error(e);
@@ -378,7 +396,9 @@
       if (currentId === id) {
         const updated = await get(`/notes/${id}`);
         renderEditor(updated);
-        window.graph.setData(await get('/graph'));
+        const gd = await get('/graph');
+        graphEdges = gd.edges || [];
+        window.graph.setData(gd);
       }
     } catch (e) {
       setFailedState(e.message);
@@ -525,7 +545,9 @@
         const note = await get(`/notes/${currentId}`);
         renderLinks(note.outgoing || [], note.incoming || []);
         renderNotesList();
-        window.graph.setData(await get('/graph'));
+        const gd = await get('/graph');
+        graphEdges = gd.edges || [];
+        window.graph.setData(gd);
       } catch (e) { console.error(e); }
     });
     linkUi.querySelector('#link-cancel').addEventListener('click', toggleLinkUi);
@@ -617,7 +639,9 @@
       tags = await get('/tags');
       renderTags();
       renderNotesList();
-      window.graph.setData(await get('/graph'));
+      const gd = await get('/graph');
+      graphEdges = gd.edges || [];
+      window.graph.setData(gd);
       alert(`Imported ${result.imported} notes and ${result.links} links (${result.skipped || 0} links skipped).`);
       if (notes.length && currentId === null) selectNote(notes[0].id);
     } catch (e) {
@@ -677,6 +701,26 @@
     els.fileImport.addEventListener('change', (e) => {
       if (e.target.files[0]) importData(e.target.files[0]);
       e.target.value = '';
+    });
+
+    // Graph controls
+    let graphSearchTimer = null;
+    els.graphSearch.addEventListener('input', (e) => {
+      const q = e.target.value.trim();
+      if (!q) { els.graphSearchClear.style.display = 'none'; window.graph.clearSearch(); return; }
+      els.graphSearchClear.style.display = 'block';
+      clearTimeout(graphSearchTimer);
+      graphSearchTimer = setTimeout(() => window.graph.setSearch(q), 150);
+    });
+    els.graphSearchClear.addEventListener('click', () => {
+      els.graphSearch.value = '';
+      els.graphSearchClear.style.display = 'none';
+      window.graph.clearSearch();
+    });
+    els.btnZoomFit.addEventListener('click', () => window.graph.zoomToFit());
+    els.btnLayout.addEventListener('click', () => {
+      window.graph.stop();
+      window.graph.setData({ nodes, edges: graphEdges });
     });
   }
 

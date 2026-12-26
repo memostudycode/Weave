@@ -89,7 +89,12 @@
           <div class="pane-header">
             <h2 class="pane-title">Graph</h2>
             <div class="pane-actions">
+              <div class="graph-search-wrap">
+                <input type="text" id="graph-search" placeholder="Search nodes&hellip;" autocomplete="off" />
+                <button id="graph-search-clear" class="icon-btn" title="Clear">&times;</button>
+              </div>
               <button id="btn-layout" class="btn ghost small">Relayout</button>
+              <button id="btn-zoom-fit" class="btn ghost small">Fit</button>
             </div>
           </div>
           <div id="graph-wrap" class="graph-wrap">

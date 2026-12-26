@@ -314,7 +314,11 @@ class Store {
   }
 
   getGraph() {
-    const nodes = this.notes.map((n) => ({ id: n.id, title: n.title }));
+    const nodes = this.notes.map((n) => ({
+      id: n.id,
+      title: n.title,
+      tags: Array.isArray(n.tags) ? n.tags : [],
+    }));
     const edges = this.links.map((l) => ({ source: l.source_id, target: l.target_id }));
     return { nodes, edges };
   }
