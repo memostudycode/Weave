@@ -13,6 +13,14 @@ function isString(v) {
   return typeof v === 'string';
 }
 
+function isStringArray(v) {
+  return Array.isArray(v) && v.every((t) => typeof t === 'string');
+}
+
+function isBoolean(v) {
+  return typeof v === 'boolean';
+}
+
 /* Wrap async route handlers so rejections flow to Express error middleware. */
 function asyncHandler(fn) {
   return (req, res, next) => {
@@ -29,9 +37,11 @@ router.use((err, _req, res, _next) => {
 
 /* ---------- routes ---------- */
 
-router.get('/notes', (_req, res) => {
-  res.json(store.listNotes());
-});
+router.get('/notes', asyncHandler(async (req, res) => {
+  const tag = req.query.tag || undefined;
+  const pinned = req.query.pinned === 'true' ? true : req.query.pinned === 'false' ? false : undefined;
+  res.json(store.listNotes({ tag, pinned }));
+}));
 
 router.get('/notes/:id', asyncHandler(async (req, res) => {
   if (!isValidId(req.params.id)) {
@@ -43,16 +53,24 @@ router.get('/notes/:id', asyncHandler(async (req, res) => {
 }));
 
 router.post('/notes', asyncHandler(async (req, res) => {
-  const { title, content } = req.body || {};
+  const { title, content, tags, pinned } = req.body || {};
   if (title !== undefined && !isString(title)) {
     return res.status(400).json({ error: 'title must be a string' });
   }
   if (content !== undefined && !isString(content)) {
     return res.status(400).json({ error: 'content must be a string' });
   }
+  if (tags !== undefined && !isStringArray(tags)) {
+    return res.status(400).json({ error: 'tags must be an array of strings' });
+  }
+  if (pinned !== undefined && !isBoolean(pinned)) {
+    return res.status(400).json({ error: 'pinned must be a boolean' });
+  }
   const note = store.createNote({
     title: isString(title) ? title : 'Untitled',
     content: isString(content) ? content : '',
+    tags: isStringArray(tags) ? tags : [],
+    pinned: isBoolean(pinned) ? pinned : false,
   });
   res.status(201).json(note);
 }));
@@ -61,14 +79,20 @@ router.put('/notes/:id', asyncHandler(async (req, res) => {
   if (!isValidId(req.params.id)) {
     return res.status(400).json({ error: 'invalid note id' });
   }
-  const { title, content } = req.body || {};
+  const { title, content, tags, pinned } = req.body || {};
   if (title !== undefined && !isString(title)) {
     return res.status(400).json({ error: 'title must be a string' });
   }
   if (content !== undefined && !isString(content)) {
     return res.status(400).json({ error: 'content must be a string' });
   }
-  const updated = store.updateNote(Number(req.params.id), { title, content });
+  if (tags !== undefined && !isStringArray(tags)) {
+    return res.status(400).json({ error: 'tags must be an array of strings' });
+  }
+  if (pinned !== undefined && !isBoolean(pinned)) {
+    return res.status(400).json({ error: 'pinned must be a boolean' });
+  }
+  const updated = store.updateNote(Number(req.params.id), { title, content, tags, pinned });
   if (!updated) return res.status(404).json({ error: 'Note not found' });
   res.json(updated);
 }));
@@ -117,6 +141,10 @@ router.get('/graph', (_req, res) => {
 
 router.get('/search', (_req, res) => {
   res.json(store.search(_req.query.q || ''));
+});
+
+router.get('/tags', (_req, res) => {
+  res.json(store.getTags());
 });
 
 router.get('/export', (_req, res) => {

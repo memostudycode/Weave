@@ -24,9 +24,16 @@
       </div>
 
       <div class="section">
+        <label class="section-label">Tags</label>
+        <div id="tag-list" class="tag-list"></div>
+        <button id="btn-clear-tag" class="btn ghost small" style="display:none;">Clear tag filter</button>
+      </div>
+
+      <div class="section">
         <label class="section-label">All notes</label>
         <div class="toolbar">
           <button id="new-note" class="btn">+ New note</button>
+          <button id="btn-pinned" class="btn ghost small">Pinned</button>
         </div>
         <div id="notes-list" class="notes-list"></div>
       </div>
@@ -52,6 +59,7 @@
           <div class="pane-header">
             <h1 id="note-title" class="note-title">Untitled</h1>
             <div class="pane-actions">
+              <button id="btn-pin-note" class="btn ghost small" title="Pin note">&#x1F58D;</button>
               <button id="btn-delete-note" class="btn danger ghost">Delete</button>
               <button id="btn-save-note" class="btn">Save</button>
               <span id="save-status" class="save-status"></span>
@@ -59,6 +67,13 @@
           </div>
           <div class="meta" id="note-meta"></div>
           <textarea id="note-content" placeholder="Start typing&hellip; Use [[Title]] to link to another note." spellcheck="false"></textarea>
+          <div class="tags-panel">
+            <div class="tags-panel-header">
+              <span class="tags-title">Tags</span>
+              <button id="btn-add-tag" class="btn ghost small">+ Tag</button>
+            </div>
+            <div id="note-tags" class="tag-list"></div>
+          </div>
           <div class="links-panel">
             <div class="links-panel-header">
               <span class="links-title">Connections</span>
@@ -91,9 +106,20 @@
 
   <template id="note-item-tpl">
     <div class="note-item" data-id="">
-      <div class="note-item-title"></div>
-      <div class="note-item-preview"></div>
+      <span class="note-item-pin" title="Pin note">&#x1F58D;</span>
+      <div class="note-item-main">
+        <div class="note-item-title"></div>
+        <div class="note-item-meta"></div>
+      </div>
+      <div class="note-item-tags"></div>
     </div>
+  </template>
+
+  <template id="tag-item-tpl">
+    <span class="tag-pill" data-tag="">
+      <span class="tag-name"></span>
+      <span class="tag-count"></span>
+    </span>
   </template>
 
   <script src="graph.js"></script>

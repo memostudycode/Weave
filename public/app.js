@@ -14,6 +14,7 @@
     noteMeta: document.getElementById('note-meta'),
     btnSave: document.getElementById('btn-save-note'),
     btnDelete: document.getElementById('btn-delete-note'),
+    btnPin: document.getElementById('btn-pin-note'),
     saveStatus: document.getElementById('save-status'),
     outgoing: document.getElementById('outgoing-links'),
     incoming: document.getElementById('incoming-links'),
@@ -22,17 +23,28 @@
     btnExport: document.getElementById('btn-export'),
     btnImport: document.getElementById('btn-import'),
     fileImport: document.getElementById('file-import'),
+    tagList: document.getElementById('tag-list'),
+    btnClearTag: document.getElementById('btn-clear-tag'),
+    btnPinned: document.getElementById('btn-pinned'),
+    noteTags: document.getElementById('note-tags'),
+    btnAddTag: document.getElementById('btn-add-tag'),
   };
 
   let notes = [];
+  let tags = [];
   let currentId = null;
+  let activeTag = null;
+  let showPinnedOnly = false;
 
   // Autosave state
   let saveTimer = null;
   let saveGeneration = 0;
-  let saveInFlight = null;      // promise of the current in-flight save
-  let pendingSnapshot = null;   // { id, title, content, generation }
+  let saveInFlight = null;
+  let pendingSnapshot = null;
   let searchTimer = null;
+
+  // Tag edit UI state
+  let tagEditUi = null;
 
   // ---------- API helpers ----------
   async function get(path) {
@@ -114,10 +126,13 @@
   async function init() {
     try {
       notes = await get('/notes');
+      tags = await get('/tags');
     } catch (e) {
       console.error(e);
       notes = [];
+      tags = [];
     }
+    renderTags();
     renderNotesList();
     renderSearch();
     try {
@@ -139,19 +154,74 @@
     return d.toLocaleString(undefined, { date: 'short', time: 'short' });
   }
 
+  function renderTags() {
+    const list = els.tagList;
+    list.innerHTML = '';
+    const tpl = document.getElementById('tag-item-tpl');
+    for (const t of tags) {
+      const item = tpl.content.cloneNode(true).firstElementChild;
+      item.dataset.tag = t.tag;
+      item.querySelector('.tag-name').textContent = t.tag;
+      item.querySelector('.tag-count').textContent = t.count;
+      item.classList.toggle('active', activeTag === t.tag);
+      item.addEventListener('click', () => {
+        activeTag = activeTag === t.tag ? null : t.tag;
+        renderTags();
+        renderNotesList();
+        els.btnClearTag.style.display = activeTag ? 'inline-block' : 'none';
+      });
+      list.appendChild(item);
+    }
+  }
+
   function renderNotesList() {
     const list = els.notesList;
     list.innerHTML = '';
     const tpl = document.getElementById('note-item-tpl');
-    for (const n of notes) {
-      const item = tpl.content.cloneNode(true).firstElementChild;
-      item.dataset.id = n.id;
-      item.querySelector('.note-item-title').textContent = n.title;
-      item.querySelector('.note-item-preview').textContent = n.content.slice(0, 90);
-      if (currentId === n.id) item.classList.add('selected');
-      item.addEventListener('click', () => selectNote(n.id));
-      list.appendChild(item);
-    }
+    const params = {};
+    if (activeTag) params.tag = activeTag;
+    if (showPinnedOnly) params.pinned = true;
+
+    const query = new URLSearchParams(params).toString();
+    fetch(API + '/notes?' + query)
+      .then((r) => r.json())
+      .then((filtered) => {
+        for (const n of filtered) {
+          const item = tpl.content.cloneNode(true).firstElementChild;
+          item.dataset.id = n.id;
+          item.classList.toggle('selected', currentId === n.id);
+          item.classList.toggle('pinned', n.pinned === true);
+
+          const pin = item.querySelector('.note-item-pin');
+          pin.textContent = n.pinned ? '📌' : '📌';
+          pin.classList.toggle('active', n.pinned === true);
+          pin.title = n.pinned ? 'Unpin note' : 'Pin note';
+          pin.addEventListener('click', (e) => {
+            e.stopPropagation();
+            togglePin(n.id);
+          });
+
+          item.querySelector('.note-item-title').textContent = n.title;
+          const meta = item.querySelector('.note-item-meta');
+          meta.textContent = `Updated ${formatDate(n.updated_at)} &middot; ${n.out_links || 0} out &middot; ${n.in_links || 0} in`;
+
+          const tagsContainer = item.querySelector('.note-item-tags');
+          tagsContainer.innerHTML = '';
+          for (const tagName of (n.tags || [])) {
+            const pill = document.createElement('span');
+            pill.className = 'tag-pill';
+            pill.textContent = tagName;
+            tagsContainer.appendChild(pill);
+          }
+
+          item.addEventListener('click', () => selectNote(n.id));
+          list.appendChild(item);
+        }
+      })
+      .catch((e) => {
+        console.error(e);
+        setFailedState(e.message);
+      });
   }
 
   function setSelectedItem(id) {
@@ -196,13 +266,32 @@
   function renderEditor(note) {
     els.noteTitle.textContent = note.title || 'Untitled';
     els.noteContent.value = note.content || '';
+    els.btnPin.textContent = note.pinned ? '📌' : '📌';
+    els.btnPin.title = note.pinned ? 'Unpin note' : 'Pin note';
+
     els.noteMeta.innerHTML = `
       <span>Created ${formatDate(note.created_at)}</span>
       <span>&middot; Updated ${formatDate(note.updated_at)}</span>
       <span>&middot; ${note.out_links || 0} out &middot; ${note.in_links || 0} in</span>
     `;
+    renderTagsEditor(note.tags || []);
     renderLinks(note.outgoing || [], note.incoming || []);
     if (els.graphEmpty) els.graphEmpty.style.display = 'none';
+  }
+
+  function renderTagsEditor(currentTags) {
+    const container = els.noteTags;
+    container.innerHTML = '';
+    for (const tagName of currentTags) {
+      const pill = document.createElement('span');
+      pill.className = 'tag-pill';
+      pill.textContent = tagName;
+      pill.title = 'Click to remove';
+      pill.addEventListener('click', () => {
+        removeTagFromNote(tagName);
+      });
+      container.appendChild(pill);
+    }
   }
 
   function renderLinks(outgoing, incoming) {
@@ -239,9 +328,65 @@
     return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  // ---------- tag actions ----------
+  async function addTagToNote(tagName) {
+    if (currentId === null) return;
+    tagName = tagName.trim();
+    if (!tagName) return;
+    try {
+      const note = await get(`/notes/${currentId}`);
+      const tags = [...(note.tags || []), tagName];
+      await put(`/notes/${currentId}`, { tags });
+      // Refresh tags list and editor
+      tags = await get('/tags');
+      renderTags();
+      const updated = await get(`/notes/${currentId}`);
+      renderTagsEditor(updated.tags || []);
+      renderNotesList();
+      window.graph.setData(await get('/graph'));
+    } catch (e) {
+      setFailedState(e.message);
+      console.error(e);
+    }
+  }
+
+  async function removeTagFromNote(tagName) {
+    if (currentId === null) return;
+    try {
+      const note = await get(`/notes/${currentId}`);
+      const tags = (note.tags || []).filter((t) => t !== tagName);
+      await put(`/notes/${currentId}`, { tags });
+      tags = await get('/tags');
+      renderTags();
+      const updated = await get(`/notes/${currentId}`);
+      renderTagsEditor(updated.tags || []);
+      renderNotesList();
+      window.graph.setData(await get('/graph'));
+    } catch (e) {
+      setFailedState(e.message);
+      console.error(e);
+    }
+  }
+
+  async function togglePin(id) {
+    try {
+      const note = await get(`/notes/${id}`);
+      await put(`/notes/${id}`, { pinned: !note.pinned });
+      tags = await get('/tags');
+      renderTags();
+      renderNotesList();
+      if (currentId === id) {
+        const updated = await get(`/notes/${id}`);
+        renderEditor(updated);
+        window.graph.setData(await get('/graph'));
+      }
+    } catch (e) {
+      setFailedState(e.message);
+      console.error(e);
+    }
+  }
+
   // ---------- autosave core ----------
-  // Captures a snapshot of the current editor state at call time so a late
-  // firing timer cannot overwrite a different note's content.
   function captureSnapshot() {
     if (currentId === null) return null;
     return {
@@ -254,13 +399,10 @@
 
   async function doSave(snapshot) {
     if (!snapshot) return;
-    // Abort if the user has since switched notes or triggered a newer edit.
     if (snapshot.id !== currentId || snapshot.generation !== saveGeneration) return;
 
-    // Serialize writes: wait for any in-flight save for the same note.
     if (saveInFlight) {
       try { await saveInFlight; } catch (_) {}
-      // Re-check validity after waiting.
       if (snapshot.id !== currentId || snapshot.generation !== saveGeneration) return;
     }
 
@@ -273,7 +415,6 @@
       const updated = await saveInFlight;
       saveInFlight = null;
 
-      // Sync local list.
       const idx = notes.findIndex((n) => n.id === currentId);
       if (idx !== -1) {
         notes[idx] = { ...notes[idx], title: updated.title, content: updated.content, updated_at: updated.updated_at };
@@ -285,10 +426,6 @@
       saveInFlight = null;
       setFailedState(e.message);
       console.error(e);
-    } finally {
-      if (saveInFlight === null) {
-        setSavingState = setSavingState; // no-op guard
-      }
     }
   }
 
@@ -319,8 +456,10 @@
   async function createNote() {
     const title = prompt('Note title:', 'Untitled') || 'Untitled';
     try {
-      const note = await post('/notes', { title, content: '' });
+      const note = await post('/notes', { title, content: '', tags: [], pinned: false });
       notes.push(note);
+      tags = await get('/tags');
+      renderTags();
       renderNotesList();
       selectNote(note.id);
     } catch (e) {
@@ -336,6 +475,8 @@
       await flushPendingSave();
       await del(`/notes/${currentId}`);
       notes = notes.filter((n) => n.id !== currentId);
+      tags = await get('/tags');
+      renderTags();
       renderNotesList();
       currentId = null;
       saveGeneration = 0;
@@ -343,6 +484,7 @@
       els.noteTitle.textContent = 'Untitled';
       els.noteContent.value = '';
       els.noteMeta.innerHTML = '';
+      els.noteTags.innerHTML = '';
       els.outgoing.innerHTML = '<div class="link-empty">No outgoing links</div>';
       els.incoming.innerHTML = '<div class="link-empty">No incoming links</div>';
       clearStatus();
@@ -354,7 +496,7 @@
     }
   }
 
-  // link creation UI (inline under "+ Link")
+  // link creation UI
   let linkUi = null;
   function toggleLinkUi() {
     if (linkUi) { linkUi.remove(); linkUi = null; return; }
@@ -389,6 +531,42 @@
     linkUi.querySelector('#link-cancel').addEventListener('click', toggleLinkUi);
   }
 
+  // tag edit UI (inline under "+ Tag")
+  function toggleTagUi() {
+    if (tagEditUi) { tagEditUi.remove(); tagEditUi = null; return; }
+
+    tagEditUi = document.createElement('div');
+    tagEditUi.style.cssText = 'margin-top:8px;padding:8px;border-radius:6px;background:#232b39;border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;';
+    tagEditUi.innerHTML = `
+      <label style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;">Add tag</label>
+      <input type="text" id="tag-input" placeholder="e.g. work, idea, project" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);" />
+      <div style="display:flex;gap:6px;">
+        <button class="btn small" id="tag-add">Add</button>
+        <button class="btn ghost small" id="tag-cancel">Cancel</button>
+      </div>
+    `;
+    els.btnAddTag.parentNode.insertBefore(tagEditUi, els.btnAddTag.nextSibling);
+    const input = tagEditUi.querySelector('#tag-add');
+    const cancel = tagEditUi.querySelector('#tag-cancel');
+    const textInput = tagEditUi.querySelector('#tag-input');
+
+    const doAdd = async () => {
+      const tagName = textInput.value.trim();
+      if (!tagName) return;
+      await addTagToNote(tagName);
+      textInput.value = '';
+      toggleTagUi();
+    };
+
+    input.addEventListener('click', doAdd);
+    cancel.addEventListener('click', toggleTagUi);
+    textInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); doAdd(); }
+      if (e.key === 'Escape') toggleTagUi();
+    });
+    textInput.focus();
+  }
+
   async function doSearch(q) {
     if (!q) { els.searchResults.innerHTML = ''; return; }
     try {
@@ -397,7 +575,12 @@
       for (const r of results) {
         const div = document.createElement('div');
         div.className = 'result-item';
-        div.innerHTML = `<div class="result-item-title">${escapeHtml(r.title)}</div><div class="result-item-preview">${escapeHtml((r.content || '').slice(0, 120))}</div>`;
+        const tagsHtml = (r.tags || []).map((t) => `<span class="tag-pill" style="font-size:9px;padding:2px 4px;">${escapeHtml(t)}</span>`).join('');
+        div.innerHTML = `
+          <div class="result-item-title">${escapeHtml(r.title)}</div>
+          <div class="result-item-preview">${escapeHtml((r.content || '').slice(0, 120))}</div>
+          <div style="margin-top:4px;">${tagsHtml}</div>
+        `;
         div.addEventListener('click', () => { els.search.value = ''; els.searchResults.innerHTML = ''; selectNote(r.id); });
         els.searchResults.appendChild(div);
       }
@@ -431,6 +614,8 @@
     try {
       const result = await post('/import', data);
       notes = await get('/notes');
+      tags = await get('/tags');
+      renderTags();
       renderNotesList();
       window.graph.setData(await get('/graph'));
       alert(`Imported ${result.imported} notes and ${result.links} links (${result.skipped || 0} links skipped).`);
@@ -456,8 +641,23 @@
 
     els.btnSave.addEventListener('click', saveCurrent);
     els.btnDelete.addEventListener('click', deleteCurrent);
+    els.btnPin.addEventListener('click', () => togglePin(currentId));
 
     els.btnAddLink.addEventListener('click', (e) => { e.stopPropagation(); toggleLinkUi(); });
+    els.btnAddTag.addEventListener('click', (e) => { e.stopPropagation(); toggleTagUi(); });
+
+    els.btnClearTag.addEventListener('click', () => {
+      activeTag = null;
+      renderTags();
+      renderNotesList();
+      els.btnClearTag.style.display = 'none';
+    });
+
+    els.btnPinned.addEventListener('click', () => {
+      showPinnedOnly = !showPinnedOnly;
+      els.btnPinned.classList.toggle('active', showPinnedOnly);
+      renderNotesList();
+    });
 
     els.search.addEventListener('input', (e) => {
       const q = e.target.value.trim();

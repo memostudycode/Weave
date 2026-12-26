@@ -21,14 +21,12 @@ function readJSON(file, def) {
     const raw = fs.readFileSync(file, 'utf8');
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
-      // File exists but is not an array — preserve it and return default.
       try { fs.copyFileSync(file, file + '.corrupt'); } catch (_) {}
       return def;
     }
     return parsed;
   } catch (e) {
     if (e.code === 'ENOENT') return def;
-    // Malformed JSON or other read error: try .bak recovery, then default.
     try {
       const bakRaw = fs.readFileSync(file + '.bak', 'utf8');
       const bakParsed = JSON.parse(bakRaw);
@@ -46,8 +44,16 @@ function writeJSONAtomic(file, data) {
   }
   const tmp = file + '.tmp.' + process.pid + '.' + Date.now() + '.' + Math.floor(Math.random() * 100000);
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  // rename is atomic on the same volume (POSIX and Windows).
-  fs.renameSync(tmp, file);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (_) {
+    // Windows: rename can fail if target exists or is locked. Fall back.
+    try { fs.unlinkSync(file); } catch (_) {}
+    try { fs.renameSync(tmp, file); } catch (_) {
+      fs.copyFileSync(tmp, file);
+      try { fs.unlinkSync(tmp); } catch (_) {}
+    }
+  }
 }
 
 /* ---------- store ---------- */
@@ -62,11 +68,11 @@ class Store {
     this._persist();
   }
 
-  /* Normalize IDs, drop corrupt/orphaned records, refresh high-water marks. */
+  /* Normalize IDs, coerce types, migrate old records, drop corrupt/orphaned data. */
   _ensureIds() {
     const validNoteIds = new Set();
 
-    // --- notes: dedupe IDs, coerce types ---
+    // --- notes: dedupe IDs, coerce types, migrate tags/pinned ---
     let maxNote = 0;
     const cleanNotes = [];
     for (const n of this.notes) {
@@ -80,7 +86,7 @@ class Store {
           validNoteIds.add(v);
           if (v > maxNote) maxNote = v;
         } else {
-          id = ++maxNote; // reassign colliding / non-numeric ID
+          id = ++maxNote;
           validNoteIds.add(id);
           maxNote = id;
         }
@@ -89,10 +95,19 @@ class Store {
         validNoteIds.add(id);
         maxNote = id;
       }
+
+      // Backward-compatible migration for existing notes without tags/pinned.
+      const tags = Array.isArray(n.tags)
+        ? n.tags.filter((t) => typeof t === 'string').slice(0, 20)
+        : [];
+      const pinned = n.pinned === true;
+
       cleanNotes.push({
         id,
         title: typeof n.title === 'string' ? n.title : 'Untitled',
         content: typeof n.content === 'string' ? n.content : '',
+        tags,
+        pinned,
         created_at: Number.isFinite(Number(n.created_at)) ? Number(n.created_at) : now(),
         updated_at: Number.isFinite(Number(n.updated_at)) ? Number(n.updated_at) : now(),
       });
@@ -137,21 +152,51 @@ class Store {
   }
 
   _persist() {
-    // Consistent order: links first, then notes.
     writeJSONAtomic(this.linksFile, this.links);
     writeJSONAtomic(this.notesFile, this.notes);
   }
 
   /* Public API ----------------------------------------------------- */
 
-  listNotes() {
-    return this.notes
-      .map((n) => ({
-        ...n,
-        out_links: this.links.filter((l) => l.source_id === n.id).length,
-        in_links: this.links.filter((l) => l.target_id === n.id).length,
-      }))
-      .sort((a, b) => b.updated_at - a.updated_at);
+  listNotes({ tag, pinned } = {}) {
+    let result = this.notes.map((n) => ({
+      ...n,
+      out_links: this.links.filter((l) => l.source_id === n.id).length,
+      in_links: this.links.filter((l) => l.target_id === n.id).length,
+    }));
+
+    if (tag) {
+      result = result.filter((n) => n.tags.includes(tag));
+    }
+
+    if (pinned !== undefined) {
+      result = result.filter((n) => n.pinned === pinned);
+    }
+
+    // Pinned notes first, then by updated_at desc.
+    result.sort((a, b) => {
+      if (a.pinned && !b.pinned) return -1;
+      if (!a.pinned && b.pinned) return 1;
+      return b.updated_at - a.updated_at;
+    });
+
+    return result;
+  }
+
+  listNotesByTag(tag) {
+    return this.listNotes({ tag });
+  }
+
+  getTags() {
+    const counts = {};
+    for (const n of this.notes) {
+      for (const t of n.tags) {
+        counts[t] = (counts[t] || 0) + 1;
+      }
+    }
+    return Object.entries(counts)
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
   }
 
   getNote(id) {
@@ -171,12 +216,15 @@ class Store {
     return n ? n.title : 'Untitled';
   }
 
-  createNote({ title = 'Untitled', content = '' } = {}) {
+  createNote({ title = 'Untitled', content = '', tags = [], pinned = false } = {}) {
     if (typeof title !== 'string') title = 'Untitled';
     if (typeof content !== 'string') content = '';
+    if (!Array.isArray(tags)) tags = [];
+    tags = tags.filter((t) => typeof t === 'string').slice(0, 20);
+    if (typeof pinned !== 'boolean') pinned = false;
     const id = this._nextId('notes');
     const t = now();
-    const note = { id, title, content, created_at: t, updated_at: t };
+    const note = { id, title, content, tags, pinned, created_at: t, updated_at: t };
     this.notes.push(note);
     this._persist();
     return note;
@@ -192,6 +240,16 @@ class Store {
     if (fields.content !== undefined) {
       if (typeof fields.content !== 'string') throw new Error('content must be a string');
       this.notes[idx].content = fields.content;
+    }
+    if (fields.tags !== undefined) {
+      if (!Array.isArray(fields.tags)) throw new Error('tags must be an array');
+      this.notes[idx].tags = fields.tags
+        .filter((t) => typeof t === 'string')
+        .slice(0, 20);
+    }
+    if (fields.pinned !== undefined) {
+      if (typeof fields.pinned !== 'boolean') throw new Error('pinned must be a boolean');
+      this.notes[idx].pinned = fields.pinned;
     }
     this.notes[idx].updated_at = now();
     this._persist();
@@ -248,7 +306,6 @@ class Store {
     return { notes: this.notes.length, links: this.links.length };
   }
 
-  /* Remove all data. Intended for test/operational reset. */
   reset() {
     this.notes = [];
     this.links = [];
@@ -267,7 +324,7 @@ class Store {
     const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
     return this.notes
       .map((n) => {
-        const haystack = `${n.title} ${n.content}`.toLowerCase();
+        const haystack = `${n.title} ${n.content} ${n.tags.join(' ')}`.toLowerCase();
         const matches = tokens.filter((t) => haystack.includes(t)).length;
         return matches > 0 ? { ...n, score: matches } : null;
       })
@@ -279,8 +336,8 @@ class Store {
   exportAll() {
     return {
       exported_at: now(),
-      notes: this.notes.map(({ id, title, content, created_at, updated_at }) => ({
-        id, title, content, created_at, updated_at
+      notes: this.notes.map(({ id, title, content, tags, pinned, created_at, updated_at }) => ({
+        id, title, content, tags, pinned, created_at, updated_at
       })),
       links: this.links.map(({ source_id, target_id, created_at }) => ({
         source_id, target_id, created_at
@@ -293,7 +350,7 @@ class Store {
       throw new Error('invalid_import_format');
     }
 
-    const idMap = new Map(); // String(oldId) -> newId
+    const idMap = new Map();
     let importedNotes = 0;
     let importedLinks = 0;
     let skippedLinks = 0;
@@ -306,7 +363,6 @@ class Store {
       let newId;
       const rawKey = mapKey(n.id);
       if (rawKey !== undefined && idMap.has(rawKey)) {
-        // Already remapped this original ID earlier in this import.
         newId = idMap.get(rawKey);
       } else if (rawKey !== undefined) {
         const v = Number(rawKey);
@@ -320,17 +376,23 @@ class Store {
         newId = this._nextId('notes');
       }
 
+      const tags = Array.isArray(n.tags)
+        ? n.tags.filter((t) => typeof t === 'string').slice(0, 20)
+        : [];
+      const pinned = n.pinned === true;
+
       this.notes.push({
         id: newId,
         title: typeof n.title === 'string' ? n.title : 'Untitled',
         content: typeof n.content === 'string' ? n.content : '',
+        tags,
+        pinned,
         created_at: Number.isFinite(Number(n.created_at)) ? Number(n.created_at) : now(),
         updated_at: Number.isFinite(Number(n.updated_at)) ? Number(n.updated_at) : now(),
       });
       importedNotes++;
     }
 
-    // Refresh high-water mark so subsequent creates never collide.
     this._refreshNoteHighWaterMark();
 
     // --- import links with reference validation ---
@@ -386,13 +448,11 @@ class Store {
   }
 
   _refreshNoteHighWaterMark() {
-    // Called after bulk note insertion so _nextId never reuses an ID.
     let max = 0;
     for (const n of this.notes) {
       const v = Number(n.id);
       if (Number.isFinite(v) && v > max) max = v;
     }
-    // No return value needed; _nextId recomputes from the array each time.
   }
 }
 
