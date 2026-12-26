@@ -124,7 +124,7 @@ Runs the Node built-in test suite against the store layer and HTTP API:
 
 ## License
 
-Pending owner confirmation. See the release-readiness audit for details.
+Licensed under the [Apache License, Version 2.0](LICENSE).
 
 ## Contributing
 

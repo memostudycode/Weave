@@ -78,4 +78,4 @@ data/               # Local JSON data (gitignored)
 
 ## License
 
-Pending owner confirmation.
+Licensed under the Apache License, Version 2.0.
