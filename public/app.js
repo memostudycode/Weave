@@ -14,6 +14,7 @@
     noteMeta: document.getElementById('note-meta'),
     btnSave: document.getElementById('btn-save-note'),
     btnDelete: document.getElementById('btn-delete-note'),
+    saveStatus: document.getElementById('save-status'),
     outgoing: document.getElementById('outgoing-links'),
     incoming: document.getElementById('incoming-links'),
     btnAddLink: document.getElementById('btn-add-link'),
@@ -25,7 +26,12 @@
 
   let notes = [];
   let currentId = null;
+
+  // Autosave state
   let saveTimer = null;
+  let saveGeneration = 0;
+  let saveInFlight = null;      // promise of the current in-flight save
+  let pendingSnapshot = null;   // { id, title, content, generation }
   let searchTimer = null;
 
   // ---------- API helpers ----------
@@ -50,7 +56,10 @@
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(`PUT ${path} failed`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `PUT ${path} failed`);
+    }
     return res.json();
   }
   async function del(path, body) {
@@ -58,8 +67,47 @@
       method: 'DELETE', headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (!res.ok) throw new Error(`DELETE ${path} failed`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `DELETE ${path} failed`);
+    }
     return res.json();
+  }
+
+  // ---------- save-status UI ----------
+  function setSavingState() {
+    if (els.saveStatus) {
+      els.saveStatus.textContent = 'Saving…';
+      els.saveStatus.className = 'save-status saving';
+    }
+    if (els.btnSave) els.btnSave.disabled = true;
+  }
+  function setSavedState() {
+    if (els.saveStatus) {
+      els.saveStatus.textContent = 'Saved';
+      els.saveStatus.className = 'save-status saved';
+    }
+    if (els.btnSave) els.btnSave.disabled = false;
+    setTimeout(() => {
+      if (els.saveStatus && els.saveStatus.className === 'save-status saved') {
+        els.saveStatus.textContent = '';
+        els.saveStatus.className = 'save-status';
+      }
+    }, 1500);
+  }
+  function setFailedState(msg) {
+    if (els.saveStatus) {
+      els.saveStatus.textContent = 'Save failed: ' + escapeHtml(String(msg || ''));
+      els.saveStatus.className = 'save-status failed';
+    }
+    if (els.btnSave) els.btnSave.disabled = false;
+  }
+  function clearStatus() {
+    if (els.saveStatus) {
+      els.saveStatus.textContent = '';
+      els.saveStatus.className = 'save-status';
+    }
+    if (els.btnSave) els.btnSave.disabled = false;
   }
 
   // ---------- init ----------
@@ -72,10 +120,16 @@
     }
     renderNotesList();
     renderSearch();
-    window.graph.setData(await get('/graph'));
+    try {
+      window.graph.setData(await get('/graph'));
+    } catch (e) {
+      console.error(e);
+    }
     if (notes.length) selectNote(notes[0].id);
     bindEvents();
-    window.addEventListener('beforeunload', () => { window.graph && window.graph.stop && window.graph.stop(); });
+    window.addEventListener('beforeunload', () => {
+      try { window.graph && window.graph.stop && window.graph.stop(); } catch (_) {}
+    });
   }
 
   // ---------- rendering ----------
@@ -106,13 +160,37 @@
     }
   }
 
+  // Flush any pending save for the current note before switching away.
+  async function flushPendingSave() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (pendingSnapshot && pendingSnapshot.id === currentId && pendingSnapshot.generation === saveGeneration) {
+      await doSave(pendingSnapshot);
+      pendingSnapshot = null;
+    }
+    if (saveInFlight) {
+      await saveInFlight;
+    }
+  }
+
   async function selectNote(id) {
+    await flushPendingSave();
+
     currentId = id;
+    saveGeneration = 0;
+    pendingSnapshot = null;
     setSelectedItem(id);
-    const note = await get(`/notes/${id}`);
-    renderEditor(note);
-    window.graph.select(id);
-    window.graph.focusNode(id);
+    clearStatus();
+
+    try {
+      const note = await get(`/notes/${id}`);
+      renderEditor(note);
+      window.graph.select(id);
+      window.graph.focusNode(id);
+    } catch (e) {
+      setFailedState(e.message);
+      console.error(e);
+    }
   }
 
   function renderEditor(note) {
@@ -124,7 +202,7 @@
       <span>&middot; ${note.out_links || 0} out &middot; ${note.in_links || 0} in</span>
     `;
     renderLinks(note.outgoing || [], note.incoming || []);
-    els.graphEmpty.style.display = 'none';
+    if (els.graphEmpty) els.graphEmpty.style.display = 'none';
   }
 
   function renderLinks(outgoing, incoming) {
@@ -161,42 +239,119 @@
     return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
-  // ---------- actions ----------
-  async function createNote() {
-    const title = prompt('Note title:', 'Untitled') || 'Untitled';
-    const note = await post('/notes', { title, content: '' });
-    notes.push(note);
-    renderNotesList();
-    selectNote(note.id);
+  // ---------- autosave core ----------
+  // Captures a snapshot of the current editor state at call time so a late
+  // firing timer cannot overwrite a different note's content.
+  function captureSnapshot() {
+    if (currentId === null) return null;
+    return {
+      id: currentId,
+      title: els.noteTitle.textContent.trim() || 'Untitled',
+      content: els.noteContent.value,
+      generation: saveGeneration,
+    };
+  }
+
+  async function doSave(snapshot) {
+    if (!snapshot) return;
+    // Abort if the user has since switched notes or triggered a newer edit.
+    if (snapshot.id !== currentId || snapshot.generation !== saveGeneration) return;
+
+    // Serialize writes: wait for any in-flight save for the same note.
+    if (saveInFlight) {
+      try { await saveInFlight; } catch (_) {}
+      // Re-check validity after waiting.
+      if (snapshot.id !== currentId || snapshot.generation !== saveGeneration) return;
+    }
+
+    setSavingState();
+    try {
+      saveInFlight = put(`/notes/${snapshot.id}`, {
+        title: snapshot.title,
+        content: snapshot.content,
+      });
+      const updated = await saveInFlight;
+      saveInFlight = null;
+
+      // Sync local list.
+      const idx = notes.findIndex((n) => n.id === currentId);
+      if (idx !== -1) {
+        notes[idx] = { ...notes[idx], title: updated.title, content: updated.content, updated_at: updated.updated_at };
+      }
+      renderNotesList();
+      renderEditor(updated);
+      setSavedState();
+    } catch (e) {
+      saveInFlight = null;
+      setFailedState(e.message);
+      console.error(e);
+    } finally {
+      if (saveInFlight === null) {
+        setSavingState = setSavingState; // no-op guard
+      }
+    }
+  }
+
+  function debouncedSave() {
+    if (currentId === null) return;
+    const snapshot = captureSnapshot();
+    if (!snapshot) return;
+    saveGeneration = snapshot.generation;
+    pendingSnapshot = snapshot;
+
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      doSave(pendingSnapshot);
+    }, 800);
   }
 
   async function saveCurrent() {
     if (currentId === null) return;
-    const title = els.noteTitle.textContent.trim() || 'Untitled';
-    const content = els.noteContent.value;
-    const updated = await put(`/notes/${currentId}`, { title, content });
-    // sync local list
-    const idx = notes.findIndex((n) => n.id === currentId);
-    if (idx !== -1) notes[idx] = { ...notes[idx], title: updated.title, content: updated.content, updated_at: updated.updated_at };
-    renderNotesList();
-    renderEditor(updated);
-    window.graph.setData(await get('/graph')); // refresh titles in graph
+    clearTimeout(saveTimer);
+    const snapshot = captureSnapshot();
+    if (!snapshot) return;
+    saveGeneration = snapshot.generation;
+    pendingSnapshot = null;
+    await doSave(snapshot);
+  }
+
+  // ---------- actions ----------
+  async function createNote() {
+    const title = prompt('Note title:', 'Untitled') || 'Untitled';
+    try {
+      const note = await post('/notes', { title, content: '' });
+      notes.push(note);
+      renderNotesList();
+      selectNote(note.id);
+    } catch (e) {
+      setFailedState(e.message);
+      console.error(e);
+    }
   }
 
   async function deleteCurrent() {
     if (currentId === null) return;
     if (!confirm('Delete this note and its connections?')) return;
-    await del(`/notes/${currentId}`);
-    notes = notes.filter((n) => n.id !== currentId);
-    renderNotesList();
-    currentId = null;
-    els.noteTitle.textContent = 'Untitled';
-    els.noteContent.value = '';
-    els.noteMeta.innerHTML = '';
-    els.outgoing.innerHTML = '<div class="link-empty">No outgoing links</div>';
-    els.incoming.innerHTML = '<div class="link-empty">No incoming links</div>';
-    window.graph.deselect();
-    if (notes.length) selectNote(notes[0].id);
+    try {
+      await flushPendingSave();
+      await del(`/notes/${currentId}`);
+      notes = notes.filter((n) => n.id !== currentId);
+      renderNotesList();
+      currentId = null;
+      saveGeneration = 0;
+      pendingSnapshot = null;
+      els.noteTitle.textContent = 'Untitled';
+      els.noteContent.value = '';
+      els.noteMeta.innerHTML = '';
+      els.outgoing.innerHTML = '<div class="link-empty">No outgoing links</div>';
+      els.incoming.innerHTML = '<div class="link-empty">No incoming links</div>';
+      clearStatus();
+      window.graph.deselect();
+      if (notes.length) selectNote(notes[0].id);
+    } catch (e) {
+      setFailedState(e.message);
+      console.error(e);
+    }
   }
 
   // link creation UI (inline under "+ Link")
@@ -204,9 +359,6 @@
   function toggleLinkUi() {
     if (linkUi) { linkUi.remove(); linkUi = null; return; }
     const candidates = notes.filter((n) => n.id !== currentId);
-    const linked = new Set();
-    const rows = [...els.outgoing.querySelectorAll('.link-row'), ...els.incoming.querySelectorAll('.link-row')];
-    // simpler: fetch current note links? We already rendered titles; skip dedupe for add UI.
 
     linkUi = document.createElement('div');
     linkUi.style.cssText = 'margin-top:8px;padding:8px;border-radius:6px;background:#232b39;border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;';
@@ -227,50 +379,66 @@
         await post('/links', { source_id: currentId, target_id: target });
       } catch (e) { /* duplicate etc - ignore */ }
       toggleLinkUi();
-      const note = await get(`/notes/${currentId}`);
-      renderLinks(note.outgoing || [], note.incoming || []);
-      renderNotesList();
-      window.graph.setData(await get('/graph'));
+      try {
+        const note = await get(`/notes/${currentId}`);
+        renderLinks(note.outgoing || [], note.incoming || []);
+        renderNotesList();
+        window.graph.setData(await get('/graph'));
+      } catch (e) { console.error(e); }
     });
     linkUi.querySelector('#link-cancel').addEventListener('click', toggleLinkUi);
   }
 
   async function doSearch(q) {
     if (!q) { els.searchResults.innerHTML = ''; return; }
-    const results = await get('/search?q=' + encodeURIComponent(q));
-    els.searchResults.innerHTML = '';
-    for (const r of results) {
-      const div = document.createElement('div');
-      div.className = 'result-item';
-      div.innerHTML = `<div class="result-item-title">${escapeHtml(r.title)}</div><div class="result-item-preview">${escapeHtml((r.content || '').slice(0, 120))}</div>`;
-      div.addEventListener('click', () => { els.search.value = ''; els.searchResults.innerHTML = ''; selectNote(r.id); });
-      els.searchResults.appendChild(div);
+    try {
+      const results = await get('/search?q=' + encodeURIComponent(q));
+      els.searchResults.innerHTML = '';
+      for (const r of results) {
+        const div = document.createElement('div');
+        div.className = 'result-item';
+        div.innerHTML = `<div class="result-item-title">${escapeHtml(r.title)}</div><div class="result-item-preview">${escapeHtml((r.content || '').slice(0, 120))}</div>`;
+        div.addEventListener('click', () => { els.search.value = ''; els.searchResults.innerHTML = ''; selectNote(r.id); });
+        els.searchResults.appendChild(div);
+      }
+    } catch (e) {
+      console.error(e);
     }
   }
 
   async function exportData() {
-    const data = await get('/export');
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `weave-export-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    try {
+      const data = await get('/export');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `weave-export-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setFailedState(e.message);
+      console.error(e);
+    }
   }
 
   async function importData(file) {
     const text = await file.text();
     let data;
     try { data = JSON.parse(text); } catch (e) { alert('Invalid JSON file.'); return; }
-    const result = await post('/import', data);
-    notes = await get('/notes');
-    renderNotesList();
-    window.graph.setData(await get('/graph'));
-    alert(`Imported ${result.imported} notes and ${result.links} links.`);
-    if (notes.length && currentId === null) selectNote(notes[0].id);
+    try {
+      const result = await post('/import', data);
+      notes = await get('/notes');
+      renderNotesList();
+      window.graph.setData(await get('/graph'));
+      alert(`Imported ${result.imported} notes and ${result.links} links (${result.skipped || 0} links skipped).`);
+      if (notes.length && currentId === null) selectNote(notes[0].id);
+    } catch (e) {
+      setFailedState(e.message);
+      console.error(e);
+    }
   }
 
   // ---------- events ----------
@@ -280,7 +448,9 @@
     els.noteTitle.addEventListener('input', () => {
       if (currentId !== null) debouncedSave();
     });
-    els.noteTitle.addEventListener('blur', () => { if (currentId !== null) saveCurrent(); });
+    els.noteTitle.addEventListener('blur', () => {
+      if (currentId !== null) saveCurrent();
+    });
 
     els.noteContent.addEventListener('input', debouncedSave);
 
@@ -308,11 +478,6 @@
       if (e.target.files[0]) importData(e.target.files[0]);
       e.target.value = '';
     });
-  }
-
-  function debouncedSave() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveCurrent, 800);
   }
 
   // expose to graph

@@ -147,6 +147,17 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .btn.danger { color: var(--danger); }
 .btn.danger.ghost:hover { background: rgba(255,107,107,0.1); border-color: rgba(255,107,107,0.3); }
 
+.save-status {
+  font-size: 11px;
+  margin-left: 8px;
+  min-width: 70px;
+  text-align: right;
+}
+.save-status.saving { color: var(--accent); animation: pulse 1.5s infinite; }
+.save-status.saved { color: var(--link); }
+.save-status.failed { color: var(--danger); }
+@keyframes pulse { 0%, 100% { opacity: 0.6; } 50% { opacity: 1; } }
+
 /* ---------- Panes ---------- */
 .panes {
   display: flex; flex: 1; overflow: hidden;

@@ -3,83 +3,138 @@ const { store } = require('../db');
 
 const router = express.Router();
 
-// List all notes (with link counts)
+/* ---------- validation helpers ---------- */
+
+function isValidId(v) {
+  return v !== undefined && v !== null && Number.isFinite(Number(v)) && String(Number(v)) === String(v);
+}
+
+function isString(v) {
+  return typeof v === 'string';
+}
+
+/* Wrap async route handlers so rejections flow to Express error middleware. */
+function asyncHandler(fn) {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res)).catch(next);
+  };
+}
+
+/* Centralized error handler -> consistent JSON errors. */
+router.use((err, _req, res, _next) => {
+  console.error(err);
+  const status = err.statusCode || 500;
+  res.status(status).json({ error: err.message || 'Internal server error' });
+});
+
+/* ---------- routes ---------- */
+
 router.get('/notes', (_req, res) => {
   res.json(store.listNotes());
 });
 
-// Get a single note with its links
-router.get('/notes/:id', (req, res) => {
+router.get('/notes/:id', asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'invalid note id' });
+  }
   const note = store.getNote(Number(req.params.id));
   if (!note) return res.status(404).json({ error: 'Note not found' });
   res.json(note);
-});
+}));
 
-// Create a note
-router.post('/notes', (req, res) => {
+router.post('/notes', asyncHandler(async (req, res) => {
   const { title, content } = req.body || {};
-  const note = store.createNote({ title, content });
+  if (title !== undefined && !isString(title)) {
+    return res.status(400).json({ error: 'title must be a string' });
+  }
+  if (content !== undefined && !isString(content)) {
+    return res.status(400).json({ error: 'content must be a string' });
+  }
+  const note = store.createNote({
+    title: isString(title) ? title : 'Untitled',
+    content: isString(content) ? content : '',
+  });
   res.status(201).json(note);
-});
+}));
 
-// Update a note
-router.put('/notes/:id', (req, res) => {
+router.put('/notes/:id', asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'invalid note id' });
+  }
   const { title, content } = req.body || {};
+  if (title !== undefined && !isString(title)) {
+    return res.status(400).json({ error: 'title must be a string' });
+  }
+  if (content !== undefined && !isString(content)) {
+    return res.status(400).json({ error: 'content must be a string' });
+  }
   const updated = store.updateNote(Number(req.params.id), { title, content });
   if (!updated) return res.status(404).json({ error: 'Note not found' });
   res.json(updated);
-});
+}));
 
-// Delete a note (cascades links)
-router.delete('/notes/:id', (req, res) => {
+router.delete('/notes/:id', asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'invalid note id' });
+  }
   const ok = store.deleteNote(Number(req.params.id));
   if (!ok) return res.status(404).json({ error: 'Note not found' });
   res.json({ ok: true });
-});
+}));
 
-// Create a link between two notes
-router.post('/links', (req, res) => {
+router.post('/links', asyncHandler(async (req, res) => {
   const { source_id, target_id } = req.body || {};
+  if (!isValidId(source_id) || !isValidId(target_id)) {
+    return res.status(400).json({ error: 'source_id and target_id must be valid note ids' });
+  }
+  const src = Number(source_id);
+  const tgt = Number(target_id);
   try {
-    const link = store.createLink(Number(source_id), Number(target_id));
+    const link = store.createLink(src, tgt);
     res.status(201).json(link);
   } catch (err) {
-    if (err.message === 'self_link') {
-      return res.status(400).json({ error: 'Cannot link a note to itself' });
-    }
-    if (err.message === 'duplicate') {
-      return res.status(409).json({ error: 'Link already exists' });
-    }
+    if (err.message === 'self_link') return res.status(400).json({ error: 'Cannot link a note to itself' });
+    if (err.message === 'duplicate') return res.status(409).json({ error: 'Link already exists' });
+    if (err.message === 'invalid_id') return res.status(400).json({ error: 'invalid note id' });
+    if (err.message === 'missing_note') return res.status(400).json({ error: 'One or both notes do not exist' });
     throw err;
   }
-});
+}));
 
-// Delete a link
-router.delete('/links', (req, res) => {
+router.delete('/links', asyncHandler(async (req, res) => {
   const { source_id, target_id } = req.body || {};
-  store.deleteLink(Number(source_id), Number(target_id));
+  if (!isValidId(source_id) || !isValidId(target_id)) {
+    return res.status(400).json({ error: 'source_id and target_id must be valid note ids' });
+  }
+  const ok = store.deleteLink(Number(source_id), Number(target_id));
+  if (!ok) return res.status(404).json({ error: 'Link not found' });
   res.json({ ok: true });
-});
+}));
 
-// Graph data: nodes + edges
 router.get('/graph', (_req, res) => {
   res.json(store.getGraph());
 });
 
-// Full-text-ish search
-router.get('/search', (req, res) => {
-  res.json(store.search(req.query.q || ''));
+router.get('/search', (_req, res) => {
+  res.json(store.search(_req.query.q || ''));
 });
 
-// Export everything as JSON
 router.get('/export', (_req, res) => {
   res.json(store.exportAll());
 });
 
-// Import JSON
-router.post('/import', (req, res) => {
-  const result = store.importAll(req.body || {});
+router.post('/import', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  if (!Array.isArray(body.notes) || !Array.isArray(body.links)) {
+    return res.status(400).json({ error: 'import body must contain notes and links arrays' });
+  }
+  const result = store.importAll(body);
   res.json(result);
-});
+}));
+
+router.post('/repair', asyncHandler(async (_req, res) => {
+  const result = store.repair();
+  res.json(result);
+}));
 
 module.exports = router;

@@ -1,5 +1,5 @@
 node_modules/
-data/*.json
+data/
 package-lock.json
 server.log
 .DS_Store
