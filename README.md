@@ -7,6 +7,14 @@ tag and pin notes, and export/import your data. Your notes live in plain JSON
 files under `data/` — no lock-in, no account, no server required beyond the
 tiny Node process that serves them.
 
+## Product Vision
+
+<p align="center">
+  <img src="docs/images/weave-product-vision.png" alt="Weave — Product Vision" width="100%">
+</p>
+
+*Capture ideas. Connect knowledge. Own your data.*
+
 ## Project Overview
 
 Weave is a small, dependency-light space to weave your notes into a graph you
